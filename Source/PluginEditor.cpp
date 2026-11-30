@@ -325,7 +325,7 @@ void OrigamiFairyAudioProcessorEditor::paint(juce::Graphics& g)
 
     g.setColour(kSageTeal);
     g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
-    g.drawText("v2.1", 220, 26, 36, 16, juce::Justification::centredLeft);
+    g.drawText("v2.1.1", 220, 26, 44, 16, juce::Justification::centredLeft);
 
     // 3. Three Sketchbook Control Cards
     auto drawCard = [&g](juce::Rectangle<float> r, const juce::String& title, juce::Colour accent)

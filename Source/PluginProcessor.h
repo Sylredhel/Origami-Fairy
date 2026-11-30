@@ -100,6 +100,7 @@ public:
 private:
     void handleAsyncUpdate() override;
     double computeTotalLatencyForOs(int osIdx) const noexcept;
+    void processChunk(float* ioL, float* ioR, int numSamples, bool isMono);
 
     std::array<std::unique_ptr<juce::dsp::Oversampling<float>>, 4> osSatBank;
     std::array<std::unique_ptr<juce::dsp::Oversampling<float>>, 4> osFoldBank;
@@ -147,6 +148,9 @@ private:
     double exactTotalLatency = 310.0;
     int    firLatencyK       = 256;
     int    activeOsIdx       = 3;
+    int    maxChunkSize      = 4096;
+    double smoothAutoTrimLin = 1.0;
+    double autoTrimAlpha     = 0.0014;
 
     std::atomic<double> currentFsAtomic      { 48000.0 };
     std::atomic<int>    latencyAtomic        { 310 };

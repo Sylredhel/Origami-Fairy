@@ -140,6 +140,9 @@ void OrigamiFairyAudioProcessor::prepareToPlay(double sampleRate, int samplesPer
     currentFsAtomic.store(hostFs, std::memory_order_relaxed);
 
     const int maxBlock = std::max(4096, samplesPerBlock);
+    maxChunkSize = maxBlock;
+    autoTrimAlpha = 1.0 - std::exp(-1.0 / (0.015 * hostFs));
+    smoothAutoTrimLin = 1.0;
     stage4Buf.setSize(4, maxBlock, false, true, true);
     dryAlignedBuf.setSize(2, maxBlock, false, true, true);
     driveGainBuf.setSize(1, maxBlock, false, true, true);
@@ -249,13 +252,22 @@ void OrigamiFairyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     if (numSamples <= 0 || numInCh <= 0)
         return;
 
-    if (stage4Buf.getNumSamples() < numSamples)
-    {
-        stage4Buf.setSize(4, numSamples, false, true, true);
-        dryAlignedBuf.setSize(2, numSamples, false, true, true);
-        driveGainBuf.setSize(1, numSamples, false, true, true);
-    }
+    const bool isMono = (numInCh == 1);
+    float* ioL = buffer.getWritePointer(0);
+    float* ioR = isMono ? nullptr : buffer.getWritePointer(1);
 
+    // Zero-allocation fixed-chunk loop for 100% RT safety on arbitrarily large host blocks
+    int offset = 0;
+    while (offset < numSamples)
+    {
+        const int chunk = std::min(numSamples - offset, maxChunkSize);
+        processChunk(ioL + offset, isMono ? nullptr : (ioR + offset), chunk, isMono);
+        offset += chunk;
+    }
+}
+
+void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSamples, bool isMono)
+{
     // Handle live Oversampling Mode change (OFF / 2x / 4x / 8x / 16x) safely without RT allocations
     const int reqOsIdx = juce::jlimit(0, 4, static_cast<int>(std::round(pOversampling->load())));
     if (reqOsIdx != activeOsIdx)
@@ -288,9 +300,7 @@ void OrigamiFairyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     const double driveDb   = pDriveDb->load();
     const double ceilDb    = pCeilingDb->load();
     const double envAmt    = pEnvFollow->load() * 0.01;
-    // When Env Follow is high, average loudness boost is gentler, so scale static Auto Gain smoothly
-    const double autoTrim  = autoGain ? (-0.55 * driveDb * (1.0 - 0.35 * envAmt)) : 0.0;
-    const double outDb     = pOutGainDb->load() + autoTrim;
+    const double outDb     = pOutGainDb->load();
     const double ceilLin   = std::pow(10.0, ceilDb * 0.05);
 
     smDriveDb.setTargetValue(driveDb);
@@ -306,10 +316,6 @@ void OrigamiFairyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     smOutGainLin.setTargetValue(std::pow(10.0, outDb * 0.05));
 
     firXover.setCutoffHz(pDetailFreq->load());
-
-    const bool isMono = (numInCh == 1);
-    float* ioL = buffer.getWritePointer(0);
-    float* ioR = isMono ? nullptr : buffer.getWritePointer(1);
 
     float* dryL = dryAlignedBuf.getWritePointer(0);
     float* dryR = dryAlignedBuf.getWritePointer(1);
@@ -445,7 +451,7 @@ void OrigamiFairyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
         {
             double preL = 0.0, preR = 0.0;
             minPhasePreDelay.pushAndRead(delL, delR, static_cast<double>(firLatencyK), preL, preR);
-            lr4Xover.processStereoSample(preL, preR, fc, dummyLoL, dummyLoR, dhfL, dhfR);
+            lr4Xover.processHighPassOnly(preL, preR, fc, dhfL, dhfR);
         }
 
         const double scaledDhfL = prs * dhfL;
@@ -522,6 +528,11 @@ void OrigamiFairyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
         if (ratio > maxOvershootRatio)
             maxOvershootRatio = ratio;
 
+        // Dynamic Drive-linked Auto-Gain: tracks exact aligned effective drive so quiet tails stay at 0 dB!
+        const double effDrvDb = 20.0 * std::log10(std::max(alignedDrv, 1.0));
+        const double targetTrimLin = autoGain ? std::pow(10.0, (-0.55 * effDrvDb) * 0.05) : 1.0;
+        smoothAutoTrimLin += autoTrimAlpha * (targetTrimLin - smoothAutoTrimLin);
+
         double yL = 0.0, yR = 0.0;
         if (audition == sylredhel::origami::AuditionMode::FoldedDelta)
         {
@@ -530,13 +541,13 @@ void OrigamiFairyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
         }
         else if (audition == sylredhel::origami::AuditionMode::BodyOnly)
         {
-            yL = bL;
-            yR = bR;
+            yL = bL * smoothAutoTrimLin;
+            yR = bR * smoothAutoTrimLin;
         }
         else
         {
-            yL = (1.0 - mix) * dL + mix * wL;
-            yR = (1.0 - mix) * dR + mix * wR;
+            yL = (1.0 - mix) * dL + mix * (wL * smoothAutoTrimLin);
+            yR = (1.0 - mix) * dR + mix * (wR * smoothAutoTrimLin);
         }
 
         ioL[i] = static_cast<float>(yL * outG);
