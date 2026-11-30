@@ -149,8 +149,17 @@ private:
     int    firLatencyK       = 256;
     int    activeOsIdx       = 3;
     int    maxChunkSize      = 4096;
-    double smoothAutoTrimLin = 1.0;
-    double autoTrimAlpha     = 0.0014;
+
+    // 3-mode Auto-Gain state: 0 = OFF, 1 = LINK (I/O exact -driveDb), 2 = RMS MATCH (Dry vs Wet RMS)
+    double rmsDrySq          = 0.0;
+    double rmsWetSq          = 0.0;
+    double rmsAlpha          = 0.00014;
+    double smoothRmsTrim     = 1.0;
+    double rmsTrimAlpha      = 0.00083;
+    double modeBlendAlpha    = 0.0014;
+    double wAutoOff          = 0.0;
+    double wAutoLink         = 1.0;
+    double wAutoRms          = 0.0;
 
     std::atomic<double> currentFsAtomic      { 48000.0 };
     std::atomic<int>    latencyAtomic        { 310 };

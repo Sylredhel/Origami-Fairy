@@ -104,8 +104,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout OrigamiFairyAudioProcessor::
         juce::ParameterID { "outGainDb", 1 }, "Output Gain",
         juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f));
 
-    params.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID { "autoGain", 1 }, "Auto Gain", false));
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID { "autoGain", 1 }, "Auto Gain",
+        juce::StringArray { "OFF", "LINK (I/O)", "RMS MATCH" }, 1));
 
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID { "audition", 1 }, "Audition",
@@ -141,8 +142,17 @@ void OrigamiFairyAudioProcessor::prepareToPlay(double sampleRate, int samplesPer
 
     const int maxBlock = std::max(4096, samplesPerBlock);
     maxChunkSize = maxBlock;
-    autoTrimAlpha = 1.0 - std::exp(-1.0 / (0.015 * hostFs));
-    smoothAutoTrimLin = 1.0;
+    rmsAlpha       = 1.0 - std::exp(-1.0 / (0.150 * hostFs));
+    rmsTrimAlpha   = 1.0 - std::exp(-1.0 / (0.025 * hostFs));
+    modeBlendAlpha = 1.0 - std::exp(-1.0 / (0.015 * hostFs));
+    rmsDrySq       = 0.0;
+    rmsWetSq       = 0.0;
+    const double initDrvLin = std::pow(10.0, pDriveDb->load() * 0.05);
+    smoothRmsTrim  = 1.0 / std::max(initDrvLin, 1.0);
+    const int initAgMode = juce::jlimit(0, 2, static_cast<int>(std::round(pAutoGain->load())));
+    wAutoOff  = (initAgMode == 0) ? 1.0 : 0.0;
+    wAutoLink = (initAgMode == 1) ? 1.0 : 0.0;
+    wAutoRms  = (initAgMode == 2) ? 1.0 : 0.0;
     stage4Buf.setSize(4, maxBlock, false, true, true);
     dryAlignedBuf.setSize(2, maxBlock, false, true, true);
     driveGainBuf.setSize(1, maxBlock, false, true, true);
@@ -225,6 +235,8 @@ void OrigamiFairyAudioProcessor::releaseResources()
     driveTrackDelay.reset();
     minPhasePreDelay.reset();
     satAlignDelay.reset();
+    rmsDrySq = 0.0;
+    rmsWetSq = 0.0;
 }
 
 #ifndef JucePlugin_PreferredChannelConfigurations
@@ -281,6 +293,8 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
         const double factor = (activeOsIdx == 0) ? 1.0 : static_cast<double>(1 << activeOsIdx);
         waveshaper.prepareForRate(hostFs * factor);
         driveEnv.prepareForRate(hostFs * factor);
+        rmsDrySq = 0.0;
+        rmsWetSq = 0.0;
 
         exactTotalLatency = computeTotalLatencyForOs(activeOsIdx);
         const int newLat = static_cast<int>(std::round(exactTotalLatency));
@@ -294,7 +308,7 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
     const auto satCurve   = static_cast<sylredhel::origami::SatCurve>(static_cast<int>(std::round(pSatCurve->load())));
     const auto foldShape  = static_cast<sylredhel::origami::FoldShape>(static_cast<int>(std::round(pFoldShape->load())));
     const auto audition   = static_cast<sylredhel::origami::AuditionMode>(static_cast<int>(std::round(pAudition->load())));
-    const bool autoGain   = pAutoGain->load() > 0.5f;
+    const int  autoMode   = juce::jlimit(0, 2, static_cast<int>(std::round(pAutoGain->load())));
     const bool bypassed   = pBypass->load() > 0.5f;
 
     const double driveDb   = pDriveDb->load();
@@ -528,10 +542,29 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
         if (ratio > maxOvershootRatio)
             maxOvershootRatio = ratio;
 
-        // Dynamic Drive-linked Auto-Gain: tracks exact aligned effective drive so quiet tails stay at 0 dB!
-        const double effDrvDb = 20.0 * std::log10(std::max(alignedDrv, 1.0));
-        const double targetTrimLin = autoGain ? std::pow(10.0, (-0.55 * effDrvDb) * 0.05) : 1.0;
-        smoothAutoTrimLin += autoTrimAlpha * (targetTrimLin - smoothAutoTrimLin);
+        // 3-Mode Auto-Gain:
+        //   0 = OFF
+        //   1 = LINK (I/O): exact 1:1 inverse of latency-aligned effective Drive boost (0 ms lag!)
+        //   2 = RMS MATCH:  bounded Dry-vs-Wet RMS matching on active signal (> -60 dBFS, holds on silence)
+        const double invDrv = 1.0 / std::max(alignedDrv, 1.0);
+        const double dryPow = 0.5 * (dL * dL + dR * dR);
+        const double wetPow = 0.5 * (wL * wL + wR * wR);
+        if (dryPow > 1.0e-6 && wetPow > 1.0e-9)
+        {
+            rmsDrySq += rmsAlpha * (dryPow - rmsDrySq);
+            rmsWetSq += rmsAlpha * (wetPow - rmsWetSq);
+        }
+
+        const double targetRmsTrim = (rmsDrySq > 2.0e-6 && rmsWetSq > 1.0e-8)
+                                   ? std::clamp(std::sqrt(rmsDrySq / rmsWetSq), 0.0625, 4.0)
+                                   : invDrv;
+        smoothRmsTrim += rmsTrimAlpha * (targetRmsTrim - smoothRmsTrim);
+
+        wAutoOff  += modeBlendAlpha * ((autoMode == 0 ? 1.0 : 0.0) - wAutoOff);
+        wAutoLink += modeBlendAlpha * ((autoMode == 1 ? 1.0 : 0.0) - wAutoLink);
+        wAutoRms  += modeBlendAlpha * ((autoMode == 2 ? 1.0 : 0.0) - wAutoRms);
+
+        const double effAutoTrim = wAutoOff + wAutoLink * invDrv + wAutoRms * smoothRmsTrim;
 
         double yL = 0.0, yR = 0.0;
         if (audition == sylredhel::origami::AuditionMode::FoldedDelta)
@@ -541,13 +574,13 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
         }
         else if (audition == sylredhel::origami::AuditionMode::BodyOnly)
         {
-            yL = bL * smoothAutoTrimLin;
-            yR = bR * smoothAutoTrimLin;
+            yL = bL * effAutoTrim;
+            yR = bR * effAutoTrim;
         }
         else
         {
-            yL = (1.0 - mix) * dL + mix * (wL * smoothAutoTrimLin);
-            yR = (1.0 - mix) * dR + mix * (wR * smoothAutoTrimLin);
+            yL = (1.0 - mix) * dL + mix * (wL * effAutoTrim);
+            yR = (1.0 - mix) * dR + mix * (wR * effAutoTrim);
         }
 
         ioL[i] = static_cast<float>(yL * outG);

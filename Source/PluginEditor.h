@@ -51,7 +51,7 @@ private:
     // Card 3: Monitor & Output
     juce::ComboBox     auditionBox;
     juce::Slider       mixKnob, outGainKnob;
-    juce::ToggleButton autoGainBtn { "AUTO GAIN" };
+    juce::ComboBox     autoGainBox;
     juce::ToggleButton bypassBtn   { "BYPASS" };
 
     juce::String hoverTipText { "Hover over any control for a quick guide, or pick a factory preset above." };
@@ -62,10 +62,10 @@ private:
     using CAtt = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
     using BAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
 
-    std::unique_ptr<CAtt> attEngineMode, attPhaseMode, attOversampling, attSatCurve, attFoldShape, attAudition;
+    std::unique_ptr<CAtt> attEngineMode, attPhaseMode, attOversampling, attSatCurve, attFoldShape, attAudition, attAutoGain;
     std::unique_ptr<SAtt> attDetailFreq, attDetailPreserve, attDrive, attCeiling, attFoldDepth;
     std::unique_ptr<SAtt> attEnvFollow, attEnvRelease, attMix, attOutGain;
-    std::unique_ptr<BAtt> attAutoGain, attBypass;
+    std::unique_ptr<BAtt> attBypass;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OrigamiFairyAudioProcessorEditor)
 };

@@ -7,21 +7,21 @@ struct OrigamiPreset
 {
     juce::String name;
     juce::String tip;
-    int   engineMode;     // 0=NEST, 1=FOLD, 2=DPC
-    int   phaseMode;      // 0=Linear FIR, 1=Min LR4
-    int   satCurve;       // 0=Tape, 1=Tube, 2=SoftClip, 3=HardClip
-    int   foldShape;      // 0=Smooth, 1=Crisp, 2=SoftCeiling
-    int   oversampling;   // 0=OFF, 1=2x, 2=4x, 3=8x, 4=16x
+    int   engineMode;    // 0=NEST, 1=FOLD, 2=DPC
+    int   phaseMode;     // 0=Linear FIR, 1=Min LR4
+    int   satCurve;      // 0=TAPE, 1=TUBE, 2=SOFT, 3=HARD
+    int   foldShape;     // 0=SMOOTH, 1=CRISP, 2=SOFT CEILING
+    int   oversampling;  // 0=OFF, 1=2x, 2=4x, 3=8x, 4=16x
     float driveDb;
     float ceilingDb;
     float detailFreq;
-    float detailPreserve; // %
-    float foldDepth;      // %
-    float envFollow;      // % (0 = static drive, 100 = full dynamic drive)
-    float envReleaseMs;   // ms
+    float detailPreserve;
+    float foldDepth;
+    float envFollow;     // 0..100%
+    float envReleaseMs;  // 15..350 ms
     float mixPct;
     float outGainDb;
-    bool  autoGain;
+    int   autoGain;      // 0=OFF, 1=LINK (I/O), 2=RMS MATCH
 };
 
 class OrigamiPresetManager
@@ -31,52 +31,52 @@ public:
     {
         static const std::vector<OrigamiPreset> presets = {
             { "01. Init (Clean Nest)",
-              "Balanced starting point: gentle tape saturation with clean ceiling nesting.",
-              0, 0, 0, 0, 3,  4.0f, -0.3f, 1400.0f, 100.0f, 100.0f,   0.0f,  75.0f, 100.0f, 0.0f, false },
+              "Balanced starting point: gentle tape saturation with clean ceiling nesting & I/O gain link.",
+              0, 0, 0, 0, 3,  4.0f, -0.3f, 1400.0f, 100.0f, 100.0f,   0.0f,  75.0f, 100.0f, 0.0f, 1 },
 
             { "02. Master - Transparent Ceiling",
               "Clean mastering clipper: catches peaks transparently while keeping hi-hats & air intact.",
-              0, 0, 2, 0, 3,  3.5f, -0.3f, 1500.0f, 100.0f,  60.0f,  25.0f,  90.0f, 100.0f, 0.0f, false },
+              0, 0, 2, 0, 3,  3.5f, -0.3f, 1500.0f, 100.0f,  60.0f,  25.0f,  90.0f, 100.0f, 0.0f, 1 },
 
             { "03. Master - Analog Tape Polish",
               "Warm magnetic tape saturation with zero high-end dulling on loud drops.",
-              0, 0, 0, 0, 3,  4.5f, -0.5f, 1800.0f,  95.0f,  75.0f,  20.0f, 110.0f, 100.0f, 0.0f, false },
+              0, 0, 0, 0, 3,  4.5f, -0.5f, 1800.0f,  95.0f,  75.0f,  20.0f, 110.0f, 100.0f, 0.0f, 1 },
 
             { "04. Mix Bus - Tight Dynamic Glue",
               "Tube glue with 55% Env Follow: thickens loud hits while keeping quiet breaks clean & open.",
-              0, 0, 1, 0, 3,  6.5f, -0.5f, 1200.0f,  90.0f,  70.0f,  55.0f,  95.0f, 100.0f, 0.0f, true  },
+              0, 0, 1, 0, 3,  6.5f, -0.5f, 1200.0f,  90.0f,  70.0f,  55.0f,  95.0f, 100.0f, 0.0f, 1 },
 
             { "05. Drum Bus - Tight Env Origami",
               "Env Follow (75%) + fast 45ms release keeps drum tails punchy & dry with smooth origami peaks.",
-              1, 1, 2, 0, 3,  9.5f, -1.0f, 1600.0f, 110.0f, 100.0f,  75.0f,  45.0f, 100.0f, 0.0f, false },
+              1, 1, 2, 0, 3,  9.5f, -1.0f, 1600.0f, 110.0f, 100.0f,  75.0f,  45.0f, 100.0f, 0.0f, 1 },
 
             { "06. Drum Bus - Punchy Hard DPC",
               "Classic Au5 DPC ring-mod edge on hard-clipped drum transients with Env Follow tail control.",
-              2, 0, 3, 1, 3,  9.5f, -0.5f, 2200.0f, 100.0f, 100.0f,  60.0f,  55.0f, 100.0f, 0.0f, false },
+              2, 0, 3, 1, 3,  9.5f, -0.5f, 2200.0f, 100.0f, 100.0f,  60.0f,  55.0f, 100.0f, 0.0f, 1 },
 
             { "07. 808 + Hi-Hat Separator",
               "Hard-clip heavy sub/808 energy without choking the hi-hat shimmer on top.",
-              0, 0, 3, 0, 3, 10.0f, -0.3f, 2500.0f, 115.0f,  50.0f,  35.0f,  85.0f, 100.0f, 0.0f, false },
+              0, 0, 3, 0, 3, 10.0f, -0.3f, 2500.0f, 115.0f,  50.0f,  35.0f,  85.0f, 100.0f, 0.0f, 1 },
 
             { "08. Snare - Snappy Transient Bite",
               "High Env Follow (85%) & 35ms release saturates ONLY the snare crack, leaving room decay crisp.",
-              2, 1, 3, 0, 3, 12.0f, -1.5f, 1100.0f, 120.0f, 100.0f,  85.0f,  35.0f, 100.0f, 0.0f, false },
+              2, 1, 3, 0, 3, 12.0f, -1.5f, 1100.0f, 120.0f, 100.0f,  85.0f,  35.0f, 100.0f, 0.0f, 1 },
 
             { "09. Vocal - Silk Peak Tamer",
               "Env Follow (65%) keeps quiet breaths untouched while smoothly folding loud vocal belts.",
-              0, 0, 1, 0, 3,  6.0f, -1.5f, 2800.0f, 100.0f,  40.0f,  65.0f, 120.0f, 100.0f, 0.0f, true  },
+              0, 0, 1, 0, 3,  6.0f, -1.5f, 2800.0f, 100.0f,  40.0f,  65.0f, 120.0f, 100.0f, 0.0f, 1 },
 
             { "10. Bass - Sub Weight + Fold Grit",
               "Thick tube body with continuous C^2 smooth origami folding above 650 Hz.",
-              1, 0, 1, 0, 3, 12.0f, -1.0f,  650.0f,  85.0f, 100.0f,  25.0f, 110.0f, 100.0f, 0.0f, true  },
+              1, 0, 1, 0, 3, 12.0f, -1.0f,  650.0f,  85.0f, 100.0f,  25.0f, 110.0f, 100.0f, 0.0f, 1 },
 
             { "11. Synth Lead - Infinite Smooth Fold",
               "Multi-cycle C^2 smooth origami wavefolding for liquid bright synth harmonics.",
-              1, 0, 0, 0, 4, 13.5f, -3.5f, 1500.0f, 130.0f, 100.0f,  40.0f,  80.0f, 100.0f, 0.0f, true  },
+              1, 0, 0, 0, 4, 13.5f, -3.5f, 1500.0f, 130.0f, 100.0f,  40.0f,  80.0f, 100.0f, 0.0f, 1 },
 
             { "12. Parallel Smash - Air Intact",
               "Heavy parallel hard-clip saturation at 45% mix with clean nested high detail.",
-              0, 0, 3, 0, 3, 15.0f, -2.0f, 1800.0f, 110.0f,  50.0f,  50.0f,  60.0f,  45.0f, 0.0f, true  }
+              0, 0, 3, 0, 3, 15.0f, -2.0f, 1800.0f, 110.0f,  50.0f,  50.0f,  60.0f,  45.0f, 0.0f, 1 }
         };
         return presets;
     }
@@ -112,7 +112,7 @@ public:
         setParam("envReleaseMs",   p.envReleaseMs);
         setParam("mixPct",         p.mixPct);
         setParam("outGainDb",      p.outGainDb);
-        setParam("autoGain",       p.autoGain ? 1.0f : 0.0f);
+        setParam("autoGain",       static_cast<float>(p.autoGain));
         setParam("audition",       0.0f);
         setParam("bypass",         0.0f);
     }

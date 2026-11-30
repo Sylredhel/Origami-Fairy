@@ -81,7 +81,8 @@ OrigamiFairyAudioProcessorEditor::OrigamiFairyAudioProcessorEditor(OrigamiFairyA
               "PARALLEL MIX: Phase-aligned blend between dry input and Origami Fairy output.");
     setupKnob(outGainKnob, " dB", 0xff466987,
               "OUTPUT GAIN: Final makeup trim after ceiling folding.");
-    addAndMakeVisible(autoGainBtn);
+    autoGainBox.addItemList({ "OFF", "LINK (I/O)", "RMS MATCH" }, 1);
+    addAndMakeVisible(autoGainBox);
     addAndMakeVisible(bypassBtn);
 
     registerTip(presetBox,     "FACTORY PRESETS: 12 curated starting points including tight Env Follow drum & vocal presets.");
@@ -96,7 +97,7 @@ OrigamiFairyAudioProcessorEditor::OrigamiFairyAudioProcessorEditor(OrigamiFairyA
     registerTip(satCurveBox,   "SAT CURVE: Choose warm Tape, asymmetric Tube, transparent Soft Clip, or punchy Hard Clip.");
     registerTip(foldShapeBox,  "CREASE SHAPE: Infinite C^2 Smooth Fold, Crisp geometric triangle fold, or pure Soft Ceiling guard.");
     registerTip(auditionBox,   "NORMAL: Full output | FOLDED DELTA: Solo rescued HF detail only | BODY ONLY: Hear base saturation.");
-    registerTip(autoGainBtn,   "AUTO GAIN: Compensates loudness as you push Drive so you can judge tone fairly.");
+    registerTip(autoGainBox,   "AUTO GAIN: OFF | LINK (I/O): exact inverse of Drive boost (-Drive dB) | RMS MATCH: live Dry vs Wet RMS matching.");
     registerTip(bypassBtn,     "BYPASS: Exact latency-compensated A/B bypass with zero timing shift.");
     registerTip(mascotView,    "Origami Fairy (Sylredhel): Quietly tucks clipped high-frequency details back inside your ceiling.");
     registerTip(scopeView,     "LIVE SCOPE: Ochre = dynamically driven input; Sage-Teal = folded output safely inside ceiling.");
@@ -120,7 +121,7 @@ OrigamiFairyAudioProcessorEditor::OrigamiFairyAudioProcessorEditor(OrigamiFairyA
     attAudition       = std::make_unique<CAtt>(a, "audition",       auditionBox);
     attMix            = std::make_unique<SAtt>(a, "mixPct",         mixKnob);
     attOutGain        = std::make_unique<SAtt>(a, "outGainDb",      outGainKnob);
-    attAutoGain       = std::make_unique<BAtt>(a, "autoGain",       autoGainBtn);
+    attAutoGain       = std::make_unique<CAtt>(a, "autoGain",       autoGainBox);
     attBypass         = std::make_unique<BAtt>(a, "bypass",         bypassBtn);
 
     addMouseListener(this, true);
@@ -325,7 +326,7 @@ void OrigamiFairyAudioProcessorEditor::paint(juce::Graphics& g)
 
     g.setColour(kSageTeal);
     g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
-    g.drawText("v2.1.1", 220, 26, 44, 16, juce::Justification::centredLeft);
+    g.drawText("v2.2", 220, 26, 44, 16, juce::Justification::centredLeft);
 
     // 3. Three Sketchbook Control Cards
     auto drawCard = [&g](juce::Rectangle<float> r, const juce::String& title, juce::Colour accent)
@@ -382,8 +383,9 @@ void OrigamiFairyAudioProcessorEditor::paint(juce::Graphics& g)
 
     // Card 3 Labels
     lbl("AUDITION",  798, 318, 176, kTerracotta);
-    lbl("MIX",       796, 382,  86);
-    lbl("OUT GAIN",  888, 382,  86);
+    lbl("MIX",       796, 376,  86);
+    lbl("OUT GAIN",  888, 376,  86);
+    lbl("AUTO GAIN", 798, 492, 176, kSageTeal.darker(0.15f));
 
     // 4. Bottom 1-Line Hover Guide Bar
     const auto bar = juce::Rectangle<float>(32.0f, h - 32.0f, w - 64.0f, 24.0f);
@@ -435,8 +437,8 @@ void OrigamiFairyAudioProcessorEditor::resized()
 
     // Card 3: Monitor & Output
     auditionBox.setBounds(798, 334, 176, 28);
-    mixKnob.setBounds(796,     400,  86, 100);
-    outGainKnob.setBounds(888, 400,  86, 100);
-    autoGainBtn.setBounds(796, 526,  86,  34);
-    bypassBtn.setBounds(888,   526,  86,  34);
+    mixKnob.setBounds(796,     392,  86, 94);
+    outGainKnob.setBounds(888, 392,  86, 94);
+    autoGainBox.setBounds(798, 508, 176, 26);
+    bypassBtn.setBounds(798,   542, 176, 28);
 }
