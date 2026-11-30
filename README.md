@@ -1,7 +1,25 @@
-# Origami Fairy v2.1 — by Sylredhel
+# Origami Fairy
 
-클리핑·새츄레이션으로 **실제 손실된 고역 파형($\Delta_{\text{HF}}$)**만 천장 안쪽으로 되살리고 접어 넣는 디테일 보존 새츄레이터 & 오리가미 클리퍼 VST3입니다.
+Audio plugin by **Sylredhel** (Windows `VST3` / macOS Universal `VST3`, `AU`).
 
-## v2.1 주요 업데이트
-1. **무한 주기 $C^2$ `SMOOTH FOLD` 전면 수정**: 기존 `std::copysign` 부호 반전 버그(0에서 튀고 +C에서 평평하게 멈추던 현상)를 제거하고, `±0.825C` 이하에서는 완전 선형(`0.000000` 오차)이면서 모든 피크/밸리(`±C`)를 $C^2$ 4차 다항식 캡으로 매끄럽게 감싸 **끝없이 연속 폴딩**되는 구조로 교체했습니다.
-2. **자기 보정 입력 엔벨로프 팔로워 (`ENV FOLLOW` + `ENV REL`)**: 입력 레벨에 따라 `DRIVE`를 실시간 연동해, 큰 어택에는 풀 드라이브를 걸고 작은 꼬리(드럼 디케이·리버브 테일)에서는 드라이브를 `0 dB` 쪽으로 되돌려 소리가 늘어지거나 멍청해지는 현상을 막습니다. `DRIVE` 노브 외곽의 테라코타 라이브 인디케이터와 스코프 상단 `ENV DRV`로 실시간 동작을 확인할 수 있습니다.
+## 설치 방법 (Installation)
+
+### Windows (`VST3`)
+1. 압축을 푼 뒤 `Origami Fairy.vst3` 폴더를 아래 경로에 복사합니다.
+   ```text
+   C:\Program Files\Common Files\VST3\
+   ```
+2. DAW를 재실행하거나 플러그인을 다시 스캔합니다. (`Sylredhel -> Origami Fairy`)
+
+### macOS (`VST3` / `AU` — Apple Silicon & Intel)
+1. 압축을 푼 뒤 사용하는 포맷에 맞춰 아래 경로에 복사합니다. (`Cmd + Shift + G`)
+   - **VST3:** `/Library/Audio/Plug-Ins/VST3/Origami Fairy.vst3`
+   - **AU:** `/Library/Audio/Plug-Ins/Components/Origami Fairy.component`
+2. 터미널(Terminal)에서 아래 명령어로 Gatekeeper 보안 격리를 해제합니다.
+   ```bash
+   sudo xattr -cr "/Library/Audio/Plug-Ins/VST3/Origami Fairy.vst3"
+   sudo xattr -cr "/Library/Audio/Plug-Ins/Components/Origami Fairy.component"
+   ```
+   *(개인 폴더 `~/Library/...`에 설치한 경우 `sudo` 없이 `$HOME/Library/...` 경로로 실행)*
+3. DAW를 재실행하고 플러그인을 다시 스캔합니다.
+   - Logic Pro에서 AU가 바로 보이지 않으면 터미널에서 `killall -9 AudioComponentRegistrar` 실행 후 재시도하세요.
