@@ -135,8 +135,8 @@ public:
         {
             dcState[ch]  = 0.0;
             dcPrevIn[ch] = 0.0;
-            nestEnv[ch]  = 0.0;
         }
+        nestEnvStereo = 0.0;
     }
 
     static inline double evalSatStatic(double x, double C, SatCurve curve) noexcept
@@ -151,13 +151,9 @@ public:
 
             case SatCurve::Tube:
             {
-                constexpr double bias = 0.16;
-                const double zeroOff = std::tanh(bias);
-                const double posScale = 1.0 - zeroOff;
-                const double negScale = 1.0 + zeroOff;
-                const double raw = std::tanh(u * 1.08 + bias) - zeroOff;
-                const double norm = (raw >= 0.0) ? (raw / posScale) : (raw / negScale);
-                return cSafe * norm;
+                // Smooth C^infinity asymmetric triode curve: f(0)=0, f'(0)=1.000 (zero kink!), f''(0)=+0.22/C
+                const double uAsym = u + 0.22 * (std::sqrt(1.0 + u * u) - 1.0);
+                return cSafe * std::tanh(uAsym);
             }
 
             case SatCurve::SoftClip:
@@ -192,39 +188,42 @@ public:
     }
 
     /**
-     * Reconstruct lost high-frequency waveform `dHF` back into saturated signal `sat`
-     * strictly bounded inside [-C, +C].
-     * Invariant: when `dHF == 0` (unclipped OR preserve == 0%), output == sat!
+     * Stereo-linked Lost-Waveform Detail Reconstruction inside [-C, +C].
+     *   - NEST: stereo-linked proportional pocket scaling (zero bass flat-clipping & zero stereo pull!)
+     *   - FOLD: adds +dHF and wavefolds ceiling overshoot inward
+     *   - DPC:  subtracts -dHF (classic Au5 ring-mod edge) + ceiling guard
+     * Invariant: when dHF == 0 (unclipped OR preserve == 0%), output == evalOrigamiFold(sat, ...).
      */
-    inline double processLostDetailReconstruct(double sat, double dHF, double C,
-                                               EngineMode mode, FoldShape shape,
-                                               double foldDepth01, int ch) noexcept
+    inline void processLostDetailReconstructStereo(double satL, double satR,
+                                                   double dHFL, double dHFR,
+                                                   double C,
+                                                   EngineMode mode, FoldShape shape,
+                                                   double foldDepth01,
+                                                   double& outL, double& outR) noexcept
     {
         const double cSafe = std::max(C, 0.05);
 
-        const double absD = std::abs(dHF);
-        const double aEnv = (absD > nestEnv[ch]) ? envAtkAlpha : envRelAlpha;
-        nestEnv[ch] += aEnv * (absD - nestEnv[ch]);
+        const double absD = std::max(std::abs(dHFL), std::abs(dHFR));
+        const double aEnv = (absD > nestEnvStereo) ? envAtkAlpha : envRelAlpha;
+        nestEnvStereo += aEnv * (absD - nestEnvStereo);
 
         if (mode == EngineMode::Nest)
         {
-            const double absSat = std::abs(sat);
-            const double needed = std::max(0.0, absSat + nestEnv[ch] - cSafe);
-            const double carve  = std::min(needed, absSat * 0.92);
-            const double satCarved = sat - std::copysign(carve, sat);
-            const double combined  = satCarved + dHF;
-
-            return evalOrigamiFold(combined, cSafe, shape, foldDepth01 * 0.35);
+            const double bodyScale = std::clamp((cSafe - nestEnvStereo) / cSafe, 0.12, 1.0);
+            const double combL = satL * bodyScale + dHFL;
+            const double combR = satR * bodyScale + dHFR;
+            outL = evalOrigamiFold(combL, cSafe, shape, foldDepth01 * 0.35);
+            outR = evalOrigamiFold(combR, cSafe, shape, foldDepth01 * 0.35);
         }
         else if (mode == EngineMode::Fold)
         {
-            const double combined = sat + dHF;
-            return evalOrigamiFold(combined, cSafe, shape, foldDepth01);
+            outL = evalOrigamiFold(satL + dHFL, cSafe, shape, foldDepth01);
+            outR = evalOrigamiFold(satR + dHFR, cSafe, shape, foldDepth01);
         }
         else // EngineMode::Dpc
         {
-            const double combined = sat - dHF;
-            return evalOrigamiFold(combined, cSafe, shape, foldDepth01);
+            outL = evalOrigamiFold(satL - dHFL, cSafe, shape, foldDepth01);
+            outR = evalOrigamiFold(satR - dHFR, cSafe, shape, foldDepth01);
         }
     }
 
@@ -313,9 +312,9 @@ private:
     double envAtkAlpha = 0.025;
     double envRelAlpha = 0.0005;
 
-    double dcState[2]  = { 0.0, 0.0 };
-    double dcPrevIn[2] = { 0.0, 0.0 };
-    double nestEnv[2]  = { 0.0, 0.0 };
+    double dcState[2]    = { 0.0, 0.0 };
+    double dcPrevIn[2]   = { 0.0, 0.0 };
+    double nestEnvStereo = 0.0;
 };
 
 } // namespace sylredhel::origami

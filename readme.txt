@@ -1,5 +1,5 @@
 ============================================================
-Sylredhel - Origami Fairy v2.2
+Sylredhel - Origami Fairy v2.2.1
 Installation Guide (Windows / macOS)
 ============================================================
 

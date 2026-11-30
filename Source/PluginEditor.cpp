@@ -173,6 +173,19 @@ void OrigamiFairyAudioProcessorEditor::mouseEnter(const juce::MouseEvent& e)
 
 void OrigamiFairyAudioProcessorEditor::mouseExit(const juce::MouseEvent&)
 {
+    if (auto* comp = getComponentAt(getMouseXYRelative()))
+    {
+        while (comp != nullptr && comp != this)
+        {
+            if (comp->getProperties().contains("hoverTip"))
+            {
+                hoverTipText = comp->getProperties()["hoverTip"].toString();
+                repaint(0, getHeight() - 32, getWidth(), 32);
+                return;
+            }
+            comp = comp->getParentComponent();
+        }
+    }
     hoverTipText = "Hover over any control for a quick guide  |  Tip: Raise ENV FOLLOW to keep drum tails & quiet passages clean!";
     repaint(0, getHeight() - 32, getWidth(), 32);
 }
@@ -200,16 +213,19 @@ void OrigamiFairyAudioProcessorEditor::openSavePresetDialog()
                         | juce::FileBrowserComponent::canSelectFiles
                         | juce::FileBrowserComponent::warnAboutOverwriting;
 
-    fileChooser->launchAsync(flags, [this](const juce::FileChooser& fc)
+    juce::Component::SafePointer<OrigamiFairyAudioProcessorEditor> safeThis(this);
+    fileChooser->launchAsync(flags, [safeThis](const juce::FileChooser& fc)
     {
+        if (safeThis == nullptr)
+            return;
         auto f = fc.getResult();
         if (f != juce::File {})
         {
             auto target = f.hasFileExtension(".xml") ? f : f.withFileExtension(".xml");
-            if (OrigamiPresetManager::saveUserPreset(processorRef.apvts, target))
+            if (OrigamiPresetManager::saveUserPreset(safeThis->processorRef.apvts, target))
             {
-                hoverTipText = "Saved preset: " + target.getFileName();
-                repaint(0, getHeight() - 32, getWidth(), 32);
+                safeThis->hoverTipText = "Saved preset: " + target.getFileName();
+                safeThis->repaint(0, safeThis->getHeight() - 32, safeThis->getWidth(), 32);
             }
         }
     });
@@ -224,16 +240,19 @@ void OrigamiFairyAudioProcessorEditor::openLoadPresetDialog()
     constexpr int flags = juce::FileBrowserComponent::openMode
                         | juce::FileBrowserComponent::canSelectFiles;
 
-    fileChooser->launchAsync(flags, [this](const juce::FileChooser& fc)
+    juce::Component::SafePointer<OrigamiFairyAudioProcessorEditor> safeThis(this);
+    fileChooser->launchAsync(flags, [safeThis](const juce::FileChooser& fc)
     {
+        if (safeThis == nullptr)
+            return;
         auto f = fc.getResult();
         if (f.existsAsFile())
         {
-            if (OrigamiPresetManager::loadUserPreset(processorRef.apvts, f))
+            if (OrigamiPresetManager::loadUserPreset(safeThis->processorRef.apvts, f))
             {
-                presetBox.setText(f.getFileNameWithoutExtension(), juce::dontSendNotification);
-                hoverTipText = "Loaded user preset: " + f.getFileName();
-                repaint(0, getHeight() - 32, getWidth(), 32);
+                safeThis->presetBox.setText(f.getFileNameWithoutExtension(), juce::dontSendNotification);
+                safeThis->hoverTipText = "Loaded user preset: " + f.getFileName();
+                safeThis->repaint(0, safeThis->getHeight() - 32, safeThis->getWidth(), 32);
             }
         }
     });
@@ -258,14 +277,17 @@ void OrigamiFairyAudioProcessorEditor::timerCallback()
         driveKnob.repaint();
     }
 
-    scopeView.updateFrame(ceilDb, engineModeBox.getSelectedItemIndex(),
+    const int engineIdx = engineModeBox.getSelectedItemIndex();
+    scopeView.updateFrame(ceilDb, engineIdx,
                           phaseModeBox.getSelectedItemIndex(), osBox.getSelectedItemIndex(), envFollow);
     transferView.updateParams(satCurveBox.getSelectedItemIndex(),
                               foldShapeBox.getSelectedItemIndex(),
                               static_cast<float>(foldDepthKnob.getValue()),
-                              ceilDb);
+                              ceilDb,
+                              engineIdx);
     mascotView.updateActivity(processorRef.getFoldActivityDb(),
-                              processorRef.getDetailSavedLevel());
+                              processorRef.getDetailSavedLevel(),
+                              bypassBtn.getToggleState());
 }
 
 void OrigamiFairyAudioProcessorEditor::paint(juce::Graphics& g)
@@ -326,7 +348,7 @@ void OrigamiFairyAudioProcessorEditor::paint(juce::Graphics& g)
 
     g.setColour(kSageTeal);
     g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
-    g.drawText("v2.2", 220, 26, 44, 16, juce::Justification::centredLeft);
+    g.drawText("v2.2.1", 220, 26, 48, 16, juce::Justification::centredLeft);
 
     // 3. Three Sketchbook Control Cards
     auto drawCard = [&g](juce::Rectangle<float> r, const juce::String& title, juce::Colour accent)

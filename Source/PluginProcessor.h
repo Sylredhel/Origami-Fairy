@@ -153,6 +153,9 @@ private:
     // 3-mode Auto-Gain state: 0 = OFF, 1 = LINK (I/O exact -driveDb), 2 = RMS MATCH (Dry vs Wet RMS)
     double rmsDrySq          = 0.0;
     double rmsWetSq          = 0.0;
+    double dryPeakEnv        = 0.0;
+    double wetPeakEnv        = 0.0;
+    double peakEnvRelAlpha   = 0.0069;
     double rmsAlpha          = 0.00014;
     double smoothRmsTrim     = 1.0;
     double rmsTrimAlpha      = 0.00083;
@@ -160,6 +163,19 @@ private:
     double wAutoOff          = 0.0;
     double wAutoLink         = 1.0;
     double wAutoRms          = 0.0;
+    int    osSettleSamples   = 0;
+
+    // Click-free mode / bypass / audition / phase crossfade states
+    bool   modeFadeInit      = false;
+    bool   wasFullBypass     = false;
+    bool   firWasIdle        = false;
+    bool   lr4WasIdle        = true;
+    double bypassMix         = 0.0;
+    double minPhaseMix       = 0.0;
+    double wAudNorm          = 1.0;
+    double wAudDelta         = 0.0;
+    double wAudBody          = 0.0;
+    std::atomic<bool> pendingSnap { false };
 
     std::atomic<double> currentFsAtomic      { 48000.0 };
     std::atomic<int>    latencyAtomic        { 310 };

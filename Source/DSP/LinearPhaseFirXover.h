@@ -19,12 +19,12 @@ namespace sylredhel::origami
 class LinearPhaseFirXover
 {
 public:
-    void prepare(double sampleRate)
+    void prepare(double sampleRate, double initialFcHz = 1400.0)
     {
         fs = std::max(sampleRate, 8000.0);
-        K = (fs > 64000.0) ? 512 : 256;
+        K = (fs > 128000.0) ? 1024 : ((fs > 64000.0) ? 512 : 256);
         M = 2 * K + 1;
-        ringSize = (K == 512) ? 2048 : 1024;
+        ringSize = (K == 1024) ? 4096 : ((K == 512) ? 2048 : 1024);
         ringMask = ringSize - 1;
 
         for (int ch = 0; ch < 2; ++ch)
@@ -34,9 +34,10 @@ public:
         kernB.assign(static_cast<size_t>(K + 1), 0.0);
         xfadeStep = 1.0 / (0.012 * fs);
 
-        buildKaiserLowPass(1400.0, kernA);
+        const double initFc = std::clamp(initialFcHz, 120.0, 0.40 * fs);
+        buildKaiserLowPass(initFc, kernA);
         kernB = kernA;
-        currentFc = 1400.0;
+        currentFc = initFc;
         activeKernel = 0;
         xfadePos = 1.0;
 
@@ -145,7 +146,7 @@ private:
         constexpr double pi = 3.14159265358979323846;
         constexpr double beta = 6.5;
         const double invI0Beta = 1.0 / besselI0(beta);
-        const double fcNorm = std::clamp(fcHz / fs, 0.001, 0.44);
+        const double fcNorm = std::clamp(fcHz / fs, 0.0004, 0.44);
         const double invK = 1.0 / static_cast<double>(K);
 
         halfKernel[0] = 2.0 * fcNorm;

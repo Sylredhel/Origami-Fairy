@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <algorithm>
 #include <cmath>
 
 OrigamiFairyAudioProcessor::OrigamiFairyAudioProcessor()
@@ -142,17 +143,26 @@ void OrigamiFairyAudioProcessor::prepareToPlay(double sampleRate, int samplesPer
 
     const int maxBlock = std::max(4096, samplesPerBlock);
     maxChunkSize = maxBlock;
-    rmsAlpha       = 1.0 - std::exp(-1.0 / (0.150 * hostFs));
-    rmsTrimAlpha   = 1.0 - std::exp(-1.0 / (0.025 * hostFs));
-    modeBlendAlpha = 1.0 - std::exp(-1.0 / (0.015 * hostFs));
-    rmsDrySq       = 0.0;
-    rmsWetSq       = 0.0;
+    rmsAlpha        = 1.0 - std::exp(-1.0 / (0.150 * hostFs));
+    rmsTrimAlpha    = 1.0 - std::exp(-1.0 / (0.025 * hostFs));
+    modeBlendAlpha  = 1.0 - std::exp(-1.0 / (0.015 * hostFs));
+    peakEnvRelAlpha = 1.0 - std::exp(-1.0 / (0.003 * hostFs));
+    rmsDrySq        = 0.0;
+    rmsWetSq        = 0.0;
+    dryPeakEnv      = 0.0;
+    wetPeakEnv      = 0.0;
+    osSettleSamples = 0;
     const double initDrvLin = std::pow(10.0, pDriveDb->load() * 0.05);
     smoothRmsTrim  = 1.0 / std::max(initDrvLin, 1.0);
     const int initAgMode = juce::jlimit(0, 2, static_cast<int>(std::round(pAutoGain->load())));
     wAutoOff  = (initAgMode == 0) ? 1.0 : 0.0;
     wAutoLink = (initAgMode == 1) ? 1.0 : 0.0;
     wAutoRms  = (initAgMode == 2) ? 1.0 : 0.0;
+    modeFadeInit  = false;
+    wasFullBypass = false;
+    firWasIdle    = false;
+    lr4WasIdle    = true;
+    pendingSnap.store(false, std::memory_order_relaxed);
     stage4Buf.setSize(4, maxBlock, false, true, true);
     dryAlignedBuf.setSize(2, maxBlock, false, true, true);
     driveGainBuf.setSize(1, maxBlock, false, true, true);
@@ -165,7 +175,7 @@ void OrigamiFairyAudioProcessor::prepareToPlay(double sampleRate, int samplesPer
         osFoldBank[i]->reset();
     }
 
-    firXover.prepare(hostFs);
+    firXover.prepare(hostFs, pDetailFreq->load());
     lr4Xover.prepare(hostFs);
     firLatencyK = firXover.getLatencySamples();
 
@@ -237,6 +247,11 @@ void OrigamiFairyAudioProcessor::releaseResources()
     satAlignDelay.reset();
     rmsDrySq = 0.0;
     rmsWetSq = 0.0;
+    dryPeakEnv = 0.0;
+    wetPeakEnv = 0.0;
+    osSettleSamples = 0;
+    modeFadeInit = false;
+    wasFullBypass = false;
 }
 
 #ifndef JucePlugin_PreferredChannelConfigurations
@@ -257,14 +272,15 @@ void OrigamiFairyAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, 
     const int numInCh    = getTotalNumInputChannels();
     const int numOutCh   = getTotalNumOutputChannels();
     const int numSamples = buffer.getNumSamples();
+    const int bufCh      = buffer.getNumChannels();
 
     for (int i = numInCh; i < numOutCh; ++i)
         buffer.clear(i, 0, numSamples);
 
-    if (numSamples <= 0 || numInCh <= 0)
+    if (numSamples <= 0 || numInCh <= 0 || bufCh <= 0)
         return;
 
-    const bool isMono = (numInCh == 1);
+    const bool isMono = (numInCh == 1 || bufCh < 2);
     float* ioL = buffer.getWritePointer(0);
     float* ioR = isMono ? nullptr : buffer.getWritePointer(1);
 
@@ -293,10 +309,11 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
         const double factor = (activeOsIdx == 0) ? 1.0 : static_cast<double>(1 << activeOsIdx);
         waveshaper.prepareForRate(hostFs * factor);
         driveEnv.prepareForRate(hostFs * factor);
-        rmsDrySq = 0.0;
-        rmsWetSq = 0.0;
 
         exactTotalLatency = computeTotalLatencyForOs(activeOsIdx);
+        // Hold RMS MATCH updates while OS pipeline refills instead of zeroing to avoid level jumps
+        osSettleSamples = static_cast<int>(std::ceil(exactTotalLatency)) + 16;
+
         const int newLat = static_cast<int>(std::round(exactTotalLatency));
         latencyAtomic.store(newLat, std::memory_order_relaxed);
         pendingLatencyAtomic.store(newLat, std::memory_order_relaxed);
@@ -316,18 +333,52 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
     const double envAmt    = pEnvFollow->load() * 0.01;
     const double outDb     = pOutGainDb->load();
     const double ceilLin   = std::pow(10.0, ceilDb * 0.05);
+    const double driveLin  = std::pow(10.0, driveDb * 0.05);
+    const double outLin    = std::pow(10.0, outDb * 0.05);
 
-    smDriveDb.setTargetValue(driveDb);
-    smDriveLin.setTargetValue(std::pow(10.0, driveDb * 0.05));
-    smCeilingSat.setTargetValue(ceilLin);
-    smCeilingFold.setTargetValue(ceilLin);
-    smDetailFreq.setTargetValue(pDetailFreq->load());
-    smDetailPreserve.setTargetValue(pDetailPreserve->load() * 0.01);
-    smFoldDepth.setTargetValue(pFoldDepth->load() * 0.01);
-    smEnvFollow.setTargetValue(envAmt);
-    smEnvReleaseMs.setTargetValue(pEnvReleaseMs->load());
-    smMix.setTargetValue(pMix->load() * 0.01);
-    smOutGainLin.setTargetValue(std::pow(10.0, outDb * 0.05));
+    const bool doSnap = pendingSnap.exchange(false, std::memory_order_acquire);
+    if (doSnap)
+    {
+        smDriveDb.setCurrentAndTargetValue(driveDb);
+        smDriveLin.setCurrentAndTargetValue(driveLin);
+        smCeilingSat.setCurrentAndTargetValue(ceilLin);
+        smCeilingFold.setCurrentAndTargetValue(ceilLin);
+        smDetailFreq.setCurrentAndTargetValue(pDetailFreq->load());
+        smDetailPreserve.setCurrentAndTargetValue(pDetailPreserve->load() * 0.01);
+        smFoldDepth.setCurrentAndTargetValue(pFoldDepth->load() * 0.01);
+        smEnvFollow.setCurrentAndTargetValue(envAmt);
+        smEnvReleaseMs.setCurrentAndTargetValue(pEnvReleaseMs->load());
+        smMix.setCurrentAndTargetValue(pMix->load() * 0.01);
+        smOutGainLin.setCurrentAndTargetValue(outLin);
+        modeFadeInit = false;
+    }
+    else
+    {
+        smDriveDb.setTargetValue(driveDb);
+        smDriveLin.setTargetValue(driveLin);
+        smCeilingSat.setTargetValue(ceilLin);
+        smCeilingFold.setTargetValue(ceilLin);
+        smDetailFreq.setTargetValue(pDetailFreq->load());
+        smDetailPreserve.setTargetValue(pDetailPreserve->load() * 0.01);
+        smFoldDepth.setTargetValue(pFoldDepth->load() * 0.01);
+        smEnvFollow.setTargetValue(envAmt);
+        smEnvReleaseMs.setTargetValue(pEnvReleaseMs->load());
+        smMix.setTargetValue(pMix->load() * 0.01);
+        smOutGainLin.setTargetValue(outLin);
+    }
+
+    if (!modeFadeInit)
+    {
+        bypassMix   = bypassed ? 1.0 : 0.0;
+        minPhaseMix = (phaseMode == sylredhel::origami::PhaseMode::MinPhaseLR4) ? 1.0 : 0.0;
+        wAudNorm    = (audition == sylredhel::origami::AuditionMode::Normal) ? 1.0 : 0.0;
+        wAudDelta   = (audition == sylredhel::origami::AuditionMode::FoldedDelta) ? 1.0 : 0.0;
+        wAudBody    = (audition == sylredhel::origami::AuditionMode::BodyOnly) ? 1.0 : 0.0;
+        wAutoOff    = (autoMode == 0) ? 1.0 : 0.0;
+        wAutoLink   = (autoMode == 1) ? 1.0 : 0.0;
+        wAutoRms    = (autoMode == 2) ? 1.0 : 0.0;
+        modeFadeInit = true;
+    }
 
     firXover.setCutoffHz(pDetailFreq->load());
 
@@ -335,19 +386,39 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
     float* dryR = dryAlignedBuf.getWritePointer(1);
     float* drvTrack = driveGainBuf.getWritePointer(0);
 
-    // 1. Exact Latency Alignment for Dry Parallel Mix & Click-Free Bypass
+    // 1. Input NaN/Inf Sanitization + Exact Latency Alignment for Dry Parallel Mix & Click-Free Bypass
     for (int i = 0; i < numSamples; ++i)
     {
-        const double inL = static_cast<double>(ioL[i]);
-        const double inR = isMono ? inL : static_cast<double>(ioR[i]);
+        const float rawInL = std::isfinite(ioL[i]) ? ioL[i] : 0.0f;
+        const float rawInR = isMono ? rawInL : (std::isfinite(ioR[i]) ? ioR[i] : 0.0f);
+        ioL[i] = rawInL;
+        if (!isMono)
+            ioR[i] = rawInR;
+
         double aL = 0.0, aR = 0.0;
-        dryAlignDelay.pushAndRead(inL, inR, exactTotalLatency, aL, aR);
+        dryAlignDelay.pushAndRead(static_cast<double>(rawInL), static_cast<double>(rawInR), exactTotalLatency, aL, aR);
         dryL[i] = static_cast<float>(aL);
         dryR[i] = static_cast<float>(aR);
     }
 
-    if (bypassed)
+    if (bypassed && bypassMix >= 0.9999)
     {
+        if (!wasFullBypass)
+        {
+            for (size_t i = 0; i < 4; ++i)
+            {
+                osSatBank[i]->reset();
+                osFoldBank[i]->reset();
+            }
+            firXover.reset();
+            lr4Xover.reset();
+            waveshaper.reset();
+            driveEnv.reset();
+            satAlignDelay.reset();
+            minPhasePreDelay.reset();
+            driveTrackDelay.reset();
+            wasFullBypass = true;
+        }
         for (int i = 0; i < numSamples; ++i)
         {
             ioL[i] = dryL[i];
@@ -360,6 +431,7 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
         liveDriveDbAtomic.store(0.0f, std::memory_order_relaxed);
         return;
     }
+    wasFullBypass = false;
 
     float* s0 = stage4Buf.getWritePointer(0);
     float* s1 = stage4Buf.getWritePointer(1);
@@ -441,8 +513,10 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
 
     // -------------------------------------------------------------------------
     // STAGE 2 (Host Rate, exact K latency): Extract Lost High-Freq Detail dHF
+    //         + Exact LR4 All-Pass Phase Matching in MinPhaseLR4 Mode
     // -------------------------------------------------------------------------
     double maxSavedDetail = 0.0;
+    const double tgtMinPhase = (phaseMode == sylredhel::origami::PhaseMode::MinPhaseLR4) ? 1.0 : 0.0;
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -453,27 +527,53 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
         const double fc   = smDetailFreq.getNextValue();
         const double prs  = smDetailPreserve.getNextValue();
 
+        minPhaseMix += modeBlendAlpha * (tgtMinPhase - minPhaseMix);
+
         double satAlL = 0.0, satAlR = 0.0;
         satAlignDelay.pushAndRead(satL, satR, static_cast<double>(firLatencyK), satAlL, satAlR);
 
-        double dummyLoL = 0.0, dummyLoR = 0.0, dhfL = 0.0, dhfR = 0.0;
-        if (phaseMode == sylredhel::origami::PhaseMode::LinearPhase)
+        double firDhfL = 0.0, firDhfR = 0.0;
+        if (minPhaseMix < 0.9999)
         {
-            firXover.processStereoSample(delL, delR, dummyLoL, dummyLoR, dhfL, dhfR);
+            firWasIdle = false;
+            double dummyLoL = 0.0, dummyLoR = 0.0;
+            firXover.processStereoSample(delL, delR, dummyLoL, dummyLoR, firDhfL, firDhfR);
         }
-        else
+        else if (!firWasIdle)
         {
+            firXover.reset();
+            firWasIdle = true;
+        }
+
+        double lr4DhfL = 0.0, lr4DhfR = 0.0;
+        double satApL = satAlL, satApR = satAlR;
+        if (minPhaseMix > 1e-5)
+        {
+            lr4WasIdle = false;
             double preL = 0.0, preR = 0.0;
             minPhasePreDelay.pushAndRead(delL, delR, static_cast<double>(firLatencyK), preL, preR);
-            lr4Xover.processHighPassOnly(preL, preR, fc, dhfL, dhfR);
+            lr4Xover.processHighPassOnly(preL, preR, fc, lr4DhfL, lr4DhfR);
+            // Match LR4 HPF 180-deg phase shift at fc on saturated body (0.00 dB flat, 0-deg error!)
+            lr4Xover.processSatAllPass(satApL, satApR, fc);
         }
+        else if (!lr4WasIdle)
+        {
+            minPhasePreDelay.reset();
+            lr4Xover.reset();
+            lr4WasIdle = true;
+        }
+
+        const double outSatL = satAlL  * (1.0 - minPhaseMix) + satApL  * minPhaseMix;
+        const double outSatR = satAlR  * (1.0 - minPhaseMix) + satApR  * minPhaseMix;
+        const double dhfL    = firDhfL * (1.0 - minPhaseMix) + lr4DhfL * minPhaseMix;
+        const double dhfR    = firDhfR * (1.0 - minPhaseMix) + lr4DhfR * minPhaseMix;
 
         const double scaledDhfL = prs * dhfL;
         const double scaledDhfR = prs * dhfR;
-        maxSavedDetail = std::max(maxSavedDetail, 0.5 * (std::abs(scaledDhfL) + std::abs(scaledDhfR)));
+        maxSavedDetail = std::max(maxSavedDetail, std::max(std::abs(scaledDhfL), std::abs(scaledDhfR)));
 
-        s0[i] = static_cast<float>(satAlL);
-        s1[i] = static_cast<float>(satAlR);
+        s0[i] = static_cast<float>(outSatL);
+        s1[i] = static_cast<float>(outSatR);
         s2[i] = static_cast<float>(scaledDhfL);
         s3[i] = static_cast<float>(scaledDhfR);
     }
@@ -493,13 +593,15 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
             const double dL   = static_cast<double>(b2[k]);
             const double dR   = static_cast<double>(b3[k]);
 
-            const double outL = waveshaper.processLostDetailReconstruct(satL, dL, C, engineMode, foldShape, depth, 0);
-            const double outR = waveshaper.processLostDetailReconstruct(satR, dR, C, engineMode, foldShape, depth, 1);
+            double outL = 0.0, outR = 0.0;
+            waveshaper.processLostDetailReconstructStereo(satL, satR, dL, dR, C, engineMode, foldShape, depth, outL, outR);
 
+            // Match reference body fold depth so FOLDED DELTA nulls identically at PRESERVE = 0%!
+            const double bodyDepth = (engineMode == sylredhel::origami::EngineMode::Nest) ? (depth * 0.35) : depth;
             b0[k] = static_cast<float>(outL);
             b1[k] = static_cast<float>(outR);
-            b2[k] = static_cast<float>(sylredhel::origami::OrigamiWaveshaper::evalSoftClamp(satL, C));
-            b3[k] = static_cast<float>(sylredhel::origami::OrigamiWaveshaper::evalSoftClamp(satR, C));
+            b2[k] = static_cast<float>(sylredhel::origami::OrigamiWaveshaper::evalOrigamiFold(satL, C, foldShape, bodyDepth));
+            b3[k] = static_cast<float>(sylredhel::origami::OrigamiWaveshaper::evalOrigamiFold(satR, C, foldShape, bodyDepth));
         }
     };
 
@@ -519,6 +621,17 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
 
     // 4. Final Audition Routing, Parallel Mix, Output Gain & Live Scope Telemetry
     const double curCeil = smCeilingFold.getTargetValue();
+    const double curFc   = smDetailFreq.getCurrentValue();
+    double os1Lat = 0.0;
+    if (activeOsIdx >= 1 && activeOsIdx <= 4)
+        os1Lat = static_cast<double>(osSatBank[static_cast<size_t>(activeOsIdx - 1)]->getLatencyInSamples());
+    // drvTrack was captured AFTER os1 upsampling (already delayed by 0.5 * os1Lat)!
+    const double driveTrackLat = std::max(0.0, exactTotalLatency - 0.5 * os1Lat);
+
+    const double tgtBypass   = bypassed ? 1.0 : 0.0;
+    const double tgtAudNorm  = (audition == sylredhel::origami::AuditionMode::Normal) ? 1.0 : 0.0;
+    const double tgtAudDelta = (audition == sylredhel::origami::AuditionMode::FoldedDelta) ? 1.0 : 0.0;
+    const double tgtAudBody  = (audition == sylredhel::origami::AuditionMode::BodyOnly) ? 1.0 : 0.0;
     double maxOvershootRatio = 1.0;
 
     for (int i = 0; i < numSamples; ++i)
@@ -526,9 +639,9 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
         const double mix  = smMix.getNextValue();
         const double outG = smOutGainLin.getNextValue();
 
-        // Latency-align dynamic drive multiplier so Scope's driven input matches output sample-for-sample!
+        // Latency-align dynamic drive multiplier so LINK (I/O) & Scope align sample-for-sample!
         double alignedDrv = 1.0, dummyDrv = 1.0;
-        driveTrackDelay.pushAndRead(static_cast<double>(drvTrack[i]), 0.0, exactTotalLatency, alignedDrv, dummyDrv);
+        driveTrackDelay.pushAndRead(static_cast<double>(drvTrack[i]), 0.0, driveTrackLat, alignedDrv, dummyDrv);
 
         const double dL = static_cast<double>(dryL[i]);
         const double dR = static_cast<double>(dryR[i]);
@@ -537,19 +650,38 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
         const double bL = static_cast<double>(s2[i]);
         const double bR = static_cast<double>(s3[i]);
 
+        // Phase-matched dry reference for parallel MIX in MinPhaseLR4 mode (raw dL/dR kept for Bypass!)
+        double dMixL = dL, dMixR = dR;
+        if (minPhaseMix > 1e-5)
+        {
+            double dApL = dL, dApR = dR;
+            lr4Xover.processDryAllPass(dApL, dApR, curFc);
+            dMixL = dL * (1.0 - minPhaseMix) + dApL * minPhaseMix;
+            dMixR = dR * (1.0 - minPhaseMix) + dApR * minPhaseMix;
+        }
+
+        const double dryPeak = std::max(std::abs(dL), std::abs(dR));
+        const double wetPeak = std::max(std::abs(wL), std::abs(wR));
         const double drvMono = 0.5 * (dL + dR) * alignedDrv;
-        const double ratio = std::abs(drvMono) / std::max(curCeil, 0.05);
+        const double ratio = (dryPeak * alignedDrv) / std::max(curCeil, 0.05);
         if (ratio > maxOvershootRatio)
             maxOvershootRatio = ratio;
+
+        dryPeakEnv = (dryPeak > dryPeakEnv) ? dryPeak : (dryPeakEnv + peakEnvRelAlpha * (dryPeak - dryPeakEnv));
+        wetPeakEnv = (wetPeak > wetPeakEnv) ? wetPeak : (wetPeakEnv + peakEnvRelAlpha * (wetPeak - wetPeakEnv));
 
         // 3-Mode Auto-Gain:
         //   0 = OFF
         //   1 = LINK (I/O): exact 1:1 inverse of latency-aligned effective Drive boost (0 ms lag!)
-        //   2 = RMS MATCH:  bounded Dry-vs-Wet RMS matching on active signal (> -60 dBFS, holds on silence)
+        //   2 = RMS MATCH:  envelope-gated Dry-vs-Wet RMS matching (holds on silence & OS switches)
         const double invDrv = 1.0 / std::max(alignedDrv, 1.0);
         const double dryPow = 0.5 * (dL * dL + dR * dR);
         const double wetPow = 0.5 * (wL * wL + wR * wR);
-        if (dryPow > 1.0e-6 && wetPow > 1.0e-9)
+        if (osSettleSamples > 0)
+        {
+            --osSettleSamples;
+        }
+        else if (dryPeakEnv > 1.0e-3 && wetPeakEnv > 1.0e-4)
         {
             rmsDrySq += rmsAlpha * (dryPow - rmsDrySq);
             rmsWetSq += rmsAlpha * (wetPow - rmsWetSq);
@@ -566,45 +698,48 @@ void OrigamiFairyAudioProcessor::processChunk(float* ioL, float* ioR, int numSam
 
         const double effAutoTrim = wAutoOff + wAutoLink * invDrv + wAutoRms * smoothRmsTrim;
 
-        double yL = 0.0, yR = 0.0;
-        if (audition == sylredhel::origami::AuditionMode::FoldedDelta)
-        {
-            yL = wL - bL;
-            yR = wR - bR;
-        }
-        else if (audition == sylredhel::origami::AuditionMode::BodyOnly)
-        {
-            yL = bL * effAutoTrim;
-            yR = bR * effAutoTrim;
-        }
-        else
-        {
-            yL = (1.0 - mix) * dL + mix * (wL * effAutoTrim);
-            yR = (1.0 - mix) * dR + mix * (wR * effAutoTrim);
-        }
+        wAudNorm  += modeBlendAlpha * (tgtAudNorm  - wAudNorm);
+        wAudDelta += modeBlendAlpha * (tgtAudDelta - wAudDelta);
+        wAudBody  += modeBlendAlpha * (tgtAudBody  - wAudBody);
+        bypassMix += modeBlendAlpha * (tgtBypass   - bypassMix);
 
-        ioL[i] = static_cast<float>(yL * outG);
+        const double normL  = (1.0 - mix) * dMixL + mix * (wL * effAutoTrim);
+        const double normR  = (1.0 - mix) * dMixR + mix * (wR * effAutoTrim);
+        const double deltaL = (wL - bL) * effAutoTrim;
+        const double deltaR = (wR - bR) * effAutoTrim;
+        const double bodyL  = bL * effAutoTrim;
+        const double bodyR  = bR * effAutoTrim;
+
+        const double wetOutL = (wAudNorm * normL + wAudDelta * deltaL + wAudBody * bodyL) * outG;
+        const double wetOutR = (wAudNorm * normR + wAudDelta * deltaR + wAudBody * bodyR) * outG;
+
+        const double finalL = wetOutL * (1.0 - bypassMix) + dL * bypassMix;
+        const double finalR = wetOutR * (1.0 - bypassMix) + dR * bypassMix;
+
+        ioL[i] = static_cast<float>(finalL);
         if (!isMono)
-            ioR[i] = static_cast<float>(yR * outG);
+            ioR[i] = static_cast<float>(finalR);
 
         waveScope.pushPair(static_cast<float>(drvMono), static_cast<float>(0.5 * (wL + wR)));
     }
 
+    const float meterDecay = std::exp(-static_cast<float>(numSamples) / static_cast<float>(0.085 * hostFs));
     const float foldDb = static_cast<float>(20.0 * std::log10(std::max(maxOvershootRatio, 1.0)));
     const float prevDb = foldActivityDbAtomic.load(std::memory_order_relaxed);
-    foldActivityDbAtomic.store((foldDb > prevDb) ? foldDb : (prevDb * 0.87f + foldDb * 0.13f),
+    foldActivityDbAtomic.store((foldDb > prevDb) ? foldDb : (prevDb * meterDecay + foldDb * (1.0f - meterDecay)),
                                std::memory_order_relaxed);
 
     const float savedNorm = static_cast<float>(std::clamp(maxSavedDetail / std::max(curCeil, 0.05) * 2.5, 0.0, 1.0));
     const float prevSv = detailSavedAtomic.load(std::memory_order_relaxed);
-    detailSavedAtomic.store((savedNorm > prevSv) ? savedNorm : (prevSv * 0.88f + savedNorm * 0.12f),
+    detailSavedAtomic.store((savedNorm > prevSv) ? savedNorm : (prevSv * meterDecay + savedNorm * (1.0f - meterDecay)),
                             std::memory_order_relaxed);
 
     if (blockEffDriveCnt > 0)
     {
+        const float drvDecay = std::exp(-static_cast<float>(numSamples) / static_cast<float>(0.025 * hostFs));
         const float avgEffDb = static_cast<float>(blockEffDriveSum / static_cast<double>(blockEffDriveCnt));
         const float prevLive = liveDriveDbAtomic.load(std::memory_order_relaxed);
-        liveDriveDbAtomic.store(prevLive * 0.65f + avgEffDb * 0.35f, std::memory_order_relaxed);
+        liveDriveDbAtomic.store(prevLive * drvDecay + avgEffDb * (1.0f - drvDecay), std::memory_order_relaxed);
     }
 }
 
@@ -624,7 +759,10 @@ void OrigamiFairyAudioProcessor::setStateInformation(const void* data, int sizeI
 {
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
     if (xmlState != nullptr && xmlState->hasTagName(apvts.state.getType()))
+    {
         apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
+        pendingSnap.store(true, std::memory_order_release);
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

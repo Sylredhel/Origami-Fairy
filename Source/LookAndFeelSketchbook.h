@@ -218,9 +218,10 @@ public:
 class OrigamiFairyMascot : public juce::Component
 {
 public:
-    void updateActivity(float foldDbIn, float detailSaved01In)
+    void updateActivity(float foldDbIn, float detailSaved01In, bool bypassIn = false)
     {
-        const float target = juce::jlimit(0.0f, 1.0f, (foldDbIn / 8.0f) * 0.7f + detailSaved01In * 0.6f);
+        isBypassed = bypassIn;
+        const float target = bypassIn ? 0.0f : juce::jlimit(0.0f, 1.0f, (foldDbIn / 8.0f) * 0.7f + detailSaved01In * 0.6f);
         activity = activity * 0.78f + target * 0.22f;
         phase += 0.14f + 0.28f * activity;
         if (phase > 6.283185f) phase -= 6.283185f;
@@ -352,7 +353,8 @@ public:
 
         g.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::italic)));
         g.setColour(kGraphiteMid);
-        const juce::String mood = (activity > 0.45f) ? "folding carefully..."
+        const juce::String mood = isBypassed        ? "resting (bypassed)..."
+                                : (activity > 0.45f) ? "folding carefully..."
                                 : (activity > 0.10f) ? "tucking peaks in..."
                                                      : "watching quietly";
         g.drawText(mood, static_cast<int>(b.getX() + 6), static_cast<int>(b.getBottom() - 20),
@@ -360,8 +362,9 @@ public:
     }
 
 private:
-    float activity = 0.0f;
-    float phase    = 0.0f;
+    float activity   = 0.0f;
+    float phase      = 0.0f;
+    bool  isBypassed = false;
 };
 
 class OrigamiScopeView : public juce::Component
@@ -507,11 +510,11 @@ private:
 class OrigamiTransferView : public juce::Component
 {
 public:
-    void updateParams(int satCurveIdx, int foldShapeIdx, float foldDepthPct, float ceilingDb)
+    void updateParams(int satCurveIdx, int foldShapeIdx, float foldDepthPct, float ceilingDb, int engineModeIdx = 1)
     {
         const auto nextCurve = static_cast<sylredhel::origami::SatCurve>(juce::jlimit(0, 3, satCurveIdx));
         const auto nextShape = static_cast<sylredhel::origami::FoldShape>(juce::jlimit(0, 2, foldShapeIdx));
-        const float nextDepth = foldDepthPct * 0.01f;
+        const float nextDepth = (foldDepthPct * 0.01f) * ((engineModeIdx == 0) ? 0.35f : 1.0f);
         const float nextCeil  = std::pow(10.0f, ceilingDb * 0.05f);
 
         if (nextCurve != curve || nextShape != shape
